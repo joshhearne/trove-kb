@@ -1,5 +1,5 @@
 import "server-only";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db } from "@/server/db";
@@ -510,6 +510,60 @@ export async function clearCompanyLogo(
   });
 
   await forget(key);
+}
+
+/**
+ * Whether a company's logo is the same picture as the instance's, in either
+ * mode. A company that is the operator's own often carries the same file, and
+ * drawing it twice side by side reads as a mistake.
+ *
+ * Compared by content, since each upload is stored under a fresh key. A key
+ * never changes what it holds, so the answer is kept per pair of keys.
+ */
+const sameLogoCache = new Map<string, boolean>();
+
+export async function companyLogoMatchesInstance(
+  companyId: string,
+  scope: CompanyScope,
+): Promise<boolean> {
+  assertInScope(scope, companyId);
+
+  const [[company], [instance]] = await Promise.all([
+    db
+      .select({ logoKey: companies.logoKey })
+      .from(companies)
+      .where(eq(companies.id, companyId))
+      .limit(1),
+    db
+      .select({ logoKey: instanceBranding.logoKey, altLogoKey: instanceBranding.altLogoKey })
+      .from(instanceBranding)
+      .where(eq(instanceBranding.id, true))
+      .limit(1),
+  ]);
+  const own = company?.logoKey;
+  const theirs = [instance?.logoKey, instance?.altLogoKey].filter(
+    (key): key is string => !!key,
+  );
+  if (!own || theirs.length === 0) return false;
+
+  const cacheKey = [own, ...theirs].join("|");
+  const cached = sameLogoCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let same = false;
+  try {
+    const storage = await getStorage();
+    const digest = async (key: string) =>
+      createHash("sha256").update(await storage.get(key)).digest("hex");
+    const [mine, ...others] = await Promise.all([own, ...theirs].map(digest));
+    same = others.includes(mine as string);
+  } catch {
+    // A missing blob is no reason to hide a logo: show both, as before.
+    return false;
+  }
+  if (sameLogoCache.size > 256) sameLogoCache.clear();
+  sameLogoCache.set(cacheKey, same);
+  return same;
 }
 
 /** The bytes behind a company logo, for the route that serves it. */

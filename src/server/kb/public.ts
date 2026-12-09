@@ -6,7 +6,10 @@ import { isListed } from "@/server/kb/addresses";
 import { only } from "@/server/auth/company-scope";
 import { publicIdentity } from "@/server/kb/identity";
 import { companiesForEmail } from "@/server/services/company-domains";
-import { getCompanyBranding } from "@/server/services/branding";
+import {
+  companyLogoMatchesInstance,
+  getCompanyBranding,
+} from "@/server/services/branding";
 import { getCompany } from "@/server/services/companies";
 import type { KbReader } from "@/server/services/kb";
 
@@ -132,13 +135,16 @@ export async function visitorCompany(): Promise<VisitorCompany | null> {
   const [companyId] = await companiesForEmail(identity.email);
   if (!companyId) return null;
   const scope = only([companyId]);
-  const [branding, company] = await Promise.all([
+  const [branding, company, duplicate] = await Promise.all([
     getCompanyBranding(companyId, scope),
     getCompany(companyId, scope),
+    companyLogoMatchesInstance(companyId, scope),
   ]);
-  const version = branding.logoUrl
-    ? new URL(branding.logoUrl, "http://x").searchParams.get("v")
-    : null;
+  // The instance logo is drawn beside it already; the same picture twice is noise.
+  const version =
+    branding.logoUrl && !duplicate
+      ? new URL(branding.logoUrl, "http://x").searchParams.get("v")
+      : null;
   return { id: companyId, name: company?.name ?? "", logoVersion: version };
 }
 
